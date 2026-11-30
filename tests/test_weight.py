@@ -107,13 +107,40 @@ class WeightTests(unittest.TestCase):
         _, rank = self.run_weight([self.sample(0, [3, 2, 1], 0.1, candidates=small)])
         self.assertEqual(rank[0]['response'], '[3] > [2] > [1]')
 
-    def test_duplicates_are_removed_before_normalization(self):
-        pair = self.sample(0, [1, 2, 3, 4, 5], 1.0)
-        duplicate = self.sample(1, [1, 2, 3, 4, 5], 1.0)
-        duplicate[1]['text'] = '[1]>[2] >  [3]>[4]>[5]'
-        gen, _ = self.run_weight([pair, duplicate, self.sample(2, [6, 7, 8, 9, 10], 1.0)])
-        self.assertEqual([row['sample_id'] for row in gen], [0, 2])
-        self.assertEqual([row['probs'] for row in gen], [0.5, 0.5])
+    def test_repeated_draws_preserve_empirical_frequency(self):
+        pairs = [self.sample(i, [1, 2, 3, 4, 5], 1.0) for i in range(7)]
+        pairs[1][1]['text'] = '[1]>[2] >  [3]>[4]>[5]'
+        pairs.append(self.sample(7, [6, 7, 8, 9, 10], 1.0))
+        gen, rank = self.run_weight(pairs)
+
+        for rows in (gen, rank):
+            self.assertEqual([row['sample_id'] for row in rows], list(range(8)))
+            self.assertEqual([row['probs'] for row in rows], [1 / 8] * 8)
+            self.assertAlmostEqual(sum(row['probs'] for row in rows[:7]), 7 / 8)
+            self.assertAlmostEqual(rows[7]['probs'], 1 / 8)
+        self.assertEqual(rank[0]['response'], rank[1]['response'])
+
+    def test_repeated_draws_keep_score_weights_and_query_boundaries(self):
+        pairs = [
+            self.sample(0, [1, 2, 3, 4, 5], 1000.0),
+            self.sample(1, [1, 2, 3, 4, 5], 1000.0),
+            self.sample(2, [6, 7, 8, 9, 10], 1000.0 + math.log(2)),
+            self.sample(3, [0, 2, 3, 4, 5], 0.0),
+            self.sample(0, [1, 2, 3, 4, 5], 2.0, query_id='other'),
+            self.sample(1, [1, 2, 3, 4, 5], 2.0, query_id='other'),
+        ]
+        gen, rank = self.run_weight(pairs)
+
+        for rows in (gen, rank):
+            self.assertEqual(
+                [(row['query_id'], row['sample_id']) for row in rows],
+                [('q', 0), ('q', 1), ('q', 2), ('other', 0), ('other', 1)],
+            )
+            # Scores are in a 2:2:1 ratio, including both draws of the first rank.
+            for row, expected in zip(rows, [0.4, 0.4, 0.2, 0.5, 0.5]):
+                self.assertAlmostEqual(row['probs'], expected)
+            for query_id in ('q', 'other'):
+                self.assertAlmostEqual(sum(row['probs'] for row in rows if row['query_id'] == query_id), 1.0)
 
     def test_malformed_rank_and_nonfinite_score_do_not_receive_weight(self):
         pairs = [

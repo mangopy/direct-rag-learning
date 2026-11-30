@@ -43,7 +43,7 @@ def _re_weighted(args):
     gen_data, rank_data = [], []
     discarded = 0
     for query_id, examples in data.items():
-        samples, seen = [], set()
+        samples = []
         for reward, sample in examples:
             doc_ids = _valid_rank(sample['text'], len(sample['candidate']), top_k)
             loss = float(reward['log_probs'])
@@ -60,16 +60,12 @@ def _re_weighted(args):
                     'Use the top_k used when scoring these samples or regenerate the reward file.'
                 )
 
-            # Whitespace/formatting variants of the same permutation are one candidate.
-            key = (tuple(sample['candidate']), tuple(doc_ids))
-            if key in seen:
-                continue
-            seen.add(key)
+            # Each draw contributes to the estimate, even if its permutation repeats.
             samples.append((reward, sample, doc_ids, loss))
 
         if not samples:
             continue
-        # Preserve the original exp(-mean CE) weighting, over all valid unique samples.
+        # Normalize exp(-mean CE) over all valid draws for this query, keeping multiplicity.
         posterior = -np.array([sample[3] for sample in samples], dtype=np.float64)
         posterior_probs = np.exp(posterior - np.max(posterior))
         posterior_probs /= np.sum(posterior_probs)
