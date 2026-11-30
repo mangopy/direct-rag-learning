@@ -1,5 +1,10 @@
-import math
 import os.path
+from pathlib import Path
+import sys
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from src.utilize.utilize import load_data, write_file, extract_numbers_from_ordered_brackets
 from tqdm import tqdm
 import argparse
@@ -12,7 +17,8 @@ import logging
 import subprocess
 import time
 import multiprocessing
-from instruction import *
+from src.instruction import *
+from src.utilize.workers import launch_json_workers
 
 logger = logging.getLogger('evaluation')
 
@@ -134,49 +140,8 @@ def launch(data, devices, model_name, base_port, func):
 
 global_log = './global_log'
 def launch_command(model_name, data, devices):
-    processes = []
-    length = math.floor(len(data) // len(devices)) + 1
-    output_files = []
-    for ids, device in enumerate(devices):
-        model = model_name
-
-        left, right = ids * length, (ids + 1) * length
-
-        input_file = os.path.join(global_log, f'raw.{left}.{right}.json')
-        write_file(data[left: right], input_file)
-
-        output_file = os.path.join(global_log, f'cache.{left}.{right}.json')
-
-        log_file = os.path.join(global_log, f'log.{left}.{right}.txt')
-
-        port = 8000 + ids
-        # torchrun --master_addr {port} --nproc_per_node=1
-        # if os.path.exists(output_file):
-            # output_files.append(output_file)
-            # continue
-        command = f"""CUDA_VISIBLE_DEVICES={device} python ./src/_evaluate.py \
---model_name {model} \
---input_file {input_file} \
---output_file {output_file} > {log_file} 2>&1"""
-        process = subprocess.Popen(command, shell=True)
-        processes.append(process)
-        output_files.append(output_file)
-        time.sleep(10)
-
-    print(f'launch {len(processes)} processes...')
-    for process in processes:
-        process.wait()
-    print(f'end {len(processes)} processes...')
-
-    cache = []
-    for file in output_files:
-        cache.extend(load_data(file))
-
-    assert len(data) == len(cache)
-    # for line, response in zip(data, cache):
-        # assert line['query_id'] == response['query_id']
-    cache = [response['response'] for response in cache]
-    return cache
+    results = launch_json_workers('./src/_evaluate.py', {'model_name': model_name}, data, devices, global_log)
+    return [row['response'] for row in results]
 
 def commend_eval():
     parser = argparse.ArgumentParser(description="Parse configuration.")

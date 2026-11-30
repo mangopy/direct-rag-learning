@@ -1,11 +1,15 @@
 import os
-from prepare import run_data_prepare, offpolicy, re_weighted
-from tuning import train
-import torch
-import numpy as np
-import random
+from pathlib import Path
+import sys
+
+# Support the documented `python src/run.py` and torchrun entry points.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def set_seed(seed: int):
+    import random
+    import numpy as np
+    import torch
+
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -15,18 +19,32 @@ def set_seed(seed: int):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-set_seed(42)
+def main():
+    procedure = os.environ.get("PROCEDURE")
+    if procedure == "weight":
+        # Weight construction is deterministic and does not need model libraries.
+        from src.prepare import re_weighted
 
-
-if __name__ == '__main__':
-    procedure = os.environ['PROCEDURE']
-    if procedure == 'prepare':
-        run_data_prepare()
-    elif procedure == 'offpolicy':
-        offpolicy()
-    elif procedure == 'train':
-        train()
-    elif procedure == 'weight':
         re_weighted()
+    elif procedure in ("prepare", "offpolicy", "train"):
+        set_seed(42)
+        if procedure == "train":
+            from src.tuning import train
+
+            train()
+        elif procedure == "offpolicy":
+            from src.prepare import offpolicy
+
+            offpolicy()
+        else:
+            from src.prepare import run_data_prepare
+
+            run_data_prepare()
     else:
-        raise "Not implemented procedure ..."
+        raise ValueError(
+            f"Unknown PROCEDURE {procedure!r}; expected prepare, offpolicy, train, or weight."
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -114,10 +114,22 @@ Below shows a permutation samples.
 Further transform the collected samples into training dataset to support the training in M-step. 
 ```shell
 PROCEDURE=weight python ./src/run.py \
---output_folder ./example/
---permutation ./example/nq_permutation.json
---permutation_reward ./example/nq_permutation_reward.device-num=8.0.1000.json
+--output_folder ./example/ \
+--permutation_file ./example/permutation.json \
+--permutation_reward_file ./example/permutation_reward.device-num=8.0.1000.json \
+--top_k 5
 ```
+Use the same `--top_k` as the permutation scoring step (default: 5). Weight construction
+keeps all valid unique samples for each query and normalizes their `exp(-mean CE)`
+weights after filtering. It accepts a complete permutation or a top-k selection;
+complete permutations remain complete selector targets. The output files are
+`train.gen.<N>.sample=all.json` and `train.rank.<N>.sample=all.json`.
+
+An existing `--permutation` file is reused by the sampling step. Use a new output
+folder or permutation path when changing the selector checkpoint and wanting new
+samples. Rebuild training files to obtain numbered selector prompts and the corrected
+weights; the pre-generated examples below do not update automatically.
+
 The training examples are shown below.
 ```json
 {
@@ -212,6 +224,27 @@ You can directly download our pre-processed training data. We process these benc
 - [ ] add the command for evaluation
 - [ ] Our paper will be released as soon as possible!
 
+
+## Validation
+
+Run the CPU regression checks without loading model weights:
+
+```shell
+python -m unittest discover -s tests -v
+```
+
+To also validate generation token IDs against the Qwen2.5-7B-Instruct and
+Mistral-7B-Instruct-v0.3 chat templates, cache their tokenizers first and run:
+
+```shell
+DRO_TEST_REAL_TOKENIZERS=1 python -m unittest discover -s tests -v
+```
+
+Sampling and evaluation use chat-formatted token IDs. Each worker launch writes to
+its own cache directory and validates exit status, row counts, and query/sample IDs.
+A failed or incomplete run raises an error instead of reporting a partial result;
+the cache and worker logs are retained for diagnosis. These checks do not replace a
+GPU training or evaluation run.
 
 ## Acknowledgement
 

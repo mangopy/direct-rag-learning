@@ -1,58 +1,17 @@
 import os.path
-import sys
-import time
 import random
 from src.instruction import generation_instruction, rank_instruction
 from typing import Dict, List, Sequence, Tuple, Any
 import argparse
 from src.utilize.utilize import extract_numbers_from_ordered_brackets, load_data, write_file
-import math
-import subprocess
 import logging
+from src.utilize.workers import launch_json_workers
 
 local_cache = './cache'
 
 
-def get_command(execute_file: str, command_args: Dict, device: List[int], log_file: str):
-    args_str = []
-    for k, v in command_args.items():
-        args_str.append(f'--{k} {v}')
-    args_str = ' '.join(args_str)
-    command = f"""CUDA_VISIBLE_DEVICES={device} python -u {execute_file} \
-{args_str} > {log_file} 2>&1"""
-    logging.info(command)
-    return command
-
-
 def launch_command(execute_file, command_args, data, devices, cache_folder) -> List[Dict]:
-    processes = []
-    length = math.ceil(len(data) / len(devices))
-    output_files = []
-    for ids, device in enumerate(devices):
-        left, right = ids * length, (ids + 1) * length
-
-        input_file = os.path.join(cache_folder, f'raw.{left}.{right}.json')
-        write_file(data[left: right], input_file)
-
-        output_file = os.path.join(cache_folder, f'cache.{left}.{right}.json')
-
-        command_args['input_file'] = input_file
-        command_args['output_file'] = output_file
-        log_file = os.path.join(cache_folder, f'log.{left}.{right}.txt')
-        command = get_command(execute_file, command_args, device, log_file)
-        process = subprocess.Popen(command, shell=True)
-        processes.append(process)
-        output_files.append(output_file)
-        time.sleep(5)
-
-    for process in processes:
-        process.wait()
-
-    cache = []
-    for file in output_files:
-        cache.extend(load_data(file))
-
-    return cache
+    return launch_json_workers(execute_file, command_args, data, devices, cache_folder)
 
 
 def _get_rank_input(example, k_positive, k_retrieval, shuffle=False):
@@ -66,12 +25,43 @@ def _get_rank_input(example, k_positive, k_retrieval, shuffle=False):
     return candidate, instruction
 
 
+def _validate_cached_samples(samples, data, args):
+    def mismatch(reason):
+        raise ValueError(
+            f'Permutation cache {args.permutation!r} does not match the current data slice: '
+            f'{reason}. Choose a new --permutation path to resample.'
+        )
+
+    expected = {}
+    for example in data:
+        query_id = example['query_id']
+        if query_id in expected:
+            mismatch(f'duplicate input query_id={query_id!r}')
+        candidate, _ = _get_rank_input(example, args.k_positive, args.k_retrieval, False)
+        expected[query_id] = {
+            'candidate': candidate, 'question': example['question'], 'answer': example['answer'],
+        }
+
+    seen = set()
+    for sample in samples:
+        query_id = sample['query_id']
+        if query_id not in expected:
+            mismatch(f'unexpected query_id={query_id!r}')
+        for field, value in expected[query_id].items():
+            if field not in sample or sample[field] != value:
+                mismatch(f'{field} changed for query_id={query_id!r}')
+        seen.add(query_id)
+    if seen != set(expected):
+        mismatch(f'missing query IDs: {list(expected.keys() - seen)!r}')
+
+
 def compute_posterior(args, permutation_reward_file, devices):
     # prepare the rank data
     data = load_data(args.data_path)[args.left:args.right]
     samples = []
-    if args.permutation_file is not None and os.path.exists(args.permutation_file):
+    if args.permutation is not None and os.path.exists(args.permutation):
         samples = load_data(args.permutation)
+        _validate_cached_samples(samples, data, args)
     else:
         prompts, extras = [], []
         for example in data:
@@ -152,7 +142,8 @@ def offpolicy():
     parser.add_argument("--cutoff_len", type=int, default=4096)
     parser.add_argument("--output_folder", type=str)
     parser.add_argument("--devices", type=str, default='0,1')
-    parser.add_argument("--permutation", type=str)
+    parser.add_argument("--permutation", type=str,
+                        help='Cache path for the same selected input data; use a new path when changing the ranker checkpoint')
 
     args = parser.parse_args()
 
@@ -161,6 +152,8 @@ def offpolicy():
         os.makedirs(args.output_folder, exist_ok=True)
 
     devices = args.devices.split(',')
-    args.permutation = os.path.join(args.output_folder, 'permutation.json')
+    if args.permutation is None:
+        args.permutation = os.path.join(args.output_folder, 'permutation.json')
+    os.makedirs(os.path.dirname(os.path.abspath(args.permutation)), exist_ok=True)
     permutation_reward = os.path.join(args.output_folder, f'permutation_reward.device-num={len(devices)}.{args.left}.{args.right}.json')
     compute_posterior(args=args, permutation_reward_file=permutation_reward, devices=devices)
